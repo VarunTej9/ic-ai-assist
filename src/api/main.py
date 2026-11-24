@@ -1,7 +1,23 @@
 import logging
 import time
 import uuid
+import asyncio
 
+from .recommendations import (
+    InMemoryRateLimiter,
+    MutationIntentGuard,
+    ProductionMutationBlocked,
+    RateLimitExceeded,
+    RecommendationNotFound,
+    RecommendationRecord,
+    RecommendationReviewRequest,
+    RecommendationReviewResponse,
+    RecommendationReviewService,
+    RecommendationService,
+    RecommendationStore,
+)
+from .security import review_access
+from .services import LocalRagBackend
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -45,6 +61,29 @@ def create_app() -> FastAPI:
         version="1.0.0",
         description="Read-only API using synthetic project data.",
     )
+
+    repository = SyntheticModelRepository()
+    rag_backend = LocalRagBackend()
+
+    app.state.repository = repository
+    app.state.recommendation_store = RecommendationStore()
+    app.state.rate_limiter = InMemoryRateLimiter(
+    max_requests=20,
+    window_seconds=60,
+    )
+    app.state.mutation_guard = MutationIntentGuard()
+
+    app.state.recommendation_service = RecommendationService(
+    repository=repository,
+    rag_backend=rag_backend,
+    store=app.state.recommendation_store,
+    rate_limiter=app.state.rate_limiter,
+    )
+
+    app.state.recommendation_review_service = (
+    RecommendationReviewService(app.state.recommendation_store)
+    )
+
 
     repository = SyntheticModelRepository()
     app.state.repository = repository
@@ -105,7 +144,7 @@ def create_app() -> FastAPI:
                 "X-Correlation-ID": request.state.correlation_id
             },
         )
-
+     
     @app.exception_handler(ModelNotFoundError)
     async def model_not_found(request: Request, _: Exception):
         return error_response(

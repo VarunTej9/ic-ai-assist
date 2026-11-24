@@ -111,3 +111,5 @@ feedback_access = require_roles(
     "reviewer",
     "admin",
 )
+
+review_access = require_roles("reviewer", "admin")
