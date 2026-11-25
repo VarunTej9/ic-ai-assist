@@ -5,12 +5,15 @@ import time
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
+from .models import Evidence
+
 
 from pydantic import BaseModel, Field
 
 from .repository import ModelRepository
 from .schemas import EvidenceChunk, ModelRecord
 from .services import RagBackend
+
 
 # ---------- Story 6 API models ----------
 
@@ -34,7 +37,7 @@ class RecommendationRecord(BaseModel):
     model_id: str
     tenant_id: str
     text: str
-    supporting_evidence: list[EvidenceChunk]
+    supporting_evidence: list[Evidence]
     reason: str
     confidence: float = Field(ge=0, le=1)
     uncertainty: str
