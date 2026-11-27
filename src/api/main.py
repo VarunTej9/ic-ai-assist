@@ -1,10 +1,10 @@
 import logging
-import time
-import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from .pilot import PilotGate, PilotTelemetry
+
 
 from .recommendations import (
     InMemoryRateLimiter,
@@ -90,33 +90,24 @@ def create_app() -> FastAPI:
     # Middleware
     @app.middleware("http")
     async def correlation_id_middleware(request: Request, call_next):
-        supplied_id = request.headers.get("X-Correlation-ID")
+        async def safe_next(inner_request: Request):
+            try:
+                return await call_next(inner_request)
+            except Exception:
+                # Do not log exception messages or tracebacks here:
+                # validation errors can carry prompt or evidence text.
+                logger.error(
+                    "Unhandled API error correlation_id=%s",
+                    inner_request.state.correlation_id,
+                )
+                return error_response(
+                    inner_request,
+                    500,
+                    "INTERNAL_ERROR",
+                    "An unexpected error occurred.",
+                )
 
-        try:
-            correlation_id = (
-                str(uuid.UUID(supplied_id))
-                if supplied_id
-                else str(uuid.uuid4())
-            )
-        except ValueError:
-            correlation_id = str(uuid.uuid4())
-
-        request.state.correlation_id = correlation_id
-        started = time.perf_counter()
-
-        response = await call_next(request)
-        response.headers["X-Correlation-ID"] = correlation_id
-
-        logger.info(
-            "%s %s status=%s duration_ms=%.2f correlation_id=%s",
-            request.method,
-            request.url.path,
-            response.status_code,
-            (time.perf_counter() - started) * 1000,
-            correlation_id,
-        )
-
-        return response
+        return await PilotTelemetry.middleware(request, safe_next)
 
     # Error response helper and exception handlers
     def error_response(
@@ -305,10 +296,14 @@ def create_app() -> FastAPI:
         request: Request,
         user: CurrentUser = Depends(read_access),
     ):
+        await PilotGate.require_enabled()
+
         app.state.mutation_guard.validate(payload.question)
         app.state.rate_limiter.check(f"assistant:{user.user_id}")
 
-        data = app.state.assistant_service.ask(payload, user.tenant_id)
+        with PilotTelemetry.operation(request, "assistant.ask"):
+            data = app.state.assistant_service.ask(payload, user.tenant_id)
+
         return ApiResponse(
             data=data,
             correlation_id=request.state.correlation_id,
@@ -325,11 +320,15 @@ def create_app() -> FastAPI:
         request: Request,
         user: CurrentUser = Depends(read_access),
     ):
-        data = await app.state.recommendation_service.generate(
-            model_id=model_id,
-            tenant_id=user.tenant_id,
-            user_id=user.user_id,
-        )
+        await PilotGate.require_enabled()
+
+        with PilotTelemetry.operation(request, "recommendations.generate"):
+            data = await app.state.recommendation_service.generate(
+                model_id=model_id,
+                tenant_id=user.tenant_id,
+                user_id=user.user_id,
+            )
+
         return ApiResponse(
             data=data,
             correlation_id=request.state.correlation_id,
