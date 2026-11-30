@@ -403,7 +403,7 @@ class RecommendationReviewService:
 
         if request.action == "edit" and not request.edited_text:
             raise ValueError(
-                "edited_text is required for the edit action."
+                "edited text is required for the edit action."
             )
 
         previous_status = recommendation.reviewer_status
